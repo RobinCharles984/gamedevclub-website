@@ -1,31 +1,66 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  Bell,
+  BellOff,
   Gamepad2,
   Layers,
-  Megaphone,
-  MessageSquare,
-  Shield,
   LogIn,
   LogOut,
+  Megaphone,
   Menu,
+  MessageSquare,
+  Shield,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useNotifications } from '../../contexts/NotificationContext';
 import { AccessModal } from '../auth/AccessModal';
 
 const navLinkBase =
   'flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition';
 
+function NavBadge({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-violet-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+      {count > 99 ? '99+' : count}
+    </span>
+  );
+}
+
 export function Navbar() {
   const { session, loading, logout } = useAuth();
+  const {
+    unreadPostsCount,
+    totalUnreadChat,
+    alertsMuted,
+    toggleAlertsMuted,
+    mutedSenderKeys,
+  } = useNotifications();
+
   const [modalOpen, setModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const canUseChat = session.role === 'member' || session.role === 'admin';
+  const totalMobileBadges = unreadPostsCount + (canUseChat ? totalUnreadChat : 0);
+
   const navItems = [
-    { to: '/', label: 'Geral', icon: Layers, end: true },
-    { to: '/publicacoes', label: 'Publicações', icon: Megaphone, end: false },
-    { to: '/recreacao', label: 'Recreação', icon: MessageSquare, end: false },
+    { to: '/', label: 'Geral', icon: Layers, end: true, badge: 0 },
+    {
+      to: '/publicacoes',
+      label: 'Publicações',
+      icon: Megaphone,
+      end: false,
+      badge: unreadPostsCount,
+    },
+    {
+      to: '/recreacao',
+      label: 'Recreação',
+      icon: MessageSquare,
+      end: false,
+      badge: canUseChat ? totalUnreadChat : 0,
+    },
   ];
 
   return (
@@ -49,7 +84,7 @@ export function Navbar() {
 
           {/* Links Desktop */}
           <nav className="hidden items-center gap-1 md:flex">
-            {navItems.map(({ to, label, icon: Icon, end }) => (
+            {navItems.map(({ to, label, icon: Icon, end, badge }) => (
               <NavLink
                 key={to}
                 to={to}
@@ -63,7 +98,8 @@ export function Navbar() {
                 }
               >
                 <Icon className="h-4 w-4" />
-                {label}
+                <span>{label}</span>
+                <NavBadge count={badge} />
               </NavLink>
             ))}
 
@@ -84,8 +120,40 @@ export function Navbar() {
             )}
           </nav>
 
-          {/* Status do Usuário + Botão Mobile */}
+          {/* Controle de alertas + Status do Usuário + Botão Mobile */}
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleAlertsMuted}
+              className={`relative flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                alertsMuted
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+              }`}
+              title={
+                alertsMuted
+                  ? 'Alertas sonoros e visuais silenciados — clique para reativar'
+                  : mutedSenderKeys.length > 0
+                    ? `Alertas ativos (${mutedSenderKeys.length} usuário(s) silenciado(s))`
+                    : 'Alertas sonoros e visuais ativos — clique para silenciar'
+              }
+            >
+              {alertsMuted ? (
+                <BellOff className="h-3.5 w-3.5" />
+              ) : (
+                <Bell className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden lg:inline">
+                {alertsMuted ? 'Silenciado' : 'Alertas'}
+              </span>
+              {!alertsMuted && mutedSenderKeys.length > 0 && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                  title={`${mutedSenderKeys.length} usuário(s) silenciado(s)`}
+                />
+              )}
+            </button>
+
             {loading ? (
               <div className="h-8 w-24 animate-pulse rounded-lg bg-zinc-800" />
             ) : session.role === 'admin' ? (
@@ -142,10 +210,13 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
-              className="rounded-lg p-2 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100 md:hidden"
+              className="relative rounded-lg p-2 text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100 md:hidden"
               aria-label="Abrir menu"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              {!mobileMenuOpen && totalMobileBadges > 0 && (
+                <span className="absolute top-1 right-1 h-2.5 w-2.5 rounded-full bg-violet-500 ring-2 ring-zinc-950" />
+              )}
             </button>
           </div>
         </div>
@@ -167,22 +238,25 @@ export function Navbar() {
             )}
 
             <nav className="flex flex-col gap-1">
-              {navItems.map(({ to, label, icon: Icon, end }) => (
+              {navItems.map(({ to, label, icon: Icon, end, badge }) => (
                 <NavLink
                   key={to}
                   to={to}
                   end={end}
                   onClick={() => setMobileMenuOpen(false)}
                   className={({ isActive }) =>
-                    `${navLinkBase} ${
+                    `${navLinkBase} justify-between ${
                       isActive
                         ? 'bg-zinc-800 text-zinc-100'
                         : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200'
                     }`
                   }
                 >
-                  <Icon className="h-4 w-4" />
-                  {label}
+                  <span className="flex items-center gap-2">
+                    <Icon className="h-4 w-4" />
+                    {label}
+                  </span>
+                  <NavBadge count={badge} />
                 </NavLink>
               ))}
 

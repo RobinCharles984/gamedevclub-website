@@ -59,7 +59,8 @@ export interface WeeklyHandoff {
   thread_id: string;
   week_number: number;
   group_id: string;
-  theme: string;
+  theme: string | null;
+  is_theme_hidden: boolean;
   passed_to_group_id: string | null;
   project_file_url: string | null;
   external_url: string | null;
@@ -93,9 +94,11 @@ export interface Post {
 export interface Message {
   id: string;
   semester_id: string | null;
-  sender_member_id: string;
+  sender_member_id: string | null;
+  is_admin: boolean;
   recipient_group_id: string | null;
   recipient_member_id: string | null;
+  recipient_is_admin: boolean;
   content: string;
   attachment_url: string | null;
   attachment_name: string | null;

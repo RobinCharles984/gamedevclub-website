@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
   Clock,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  ImagePlus,
   Loader2,
   Plus,
   Save,
   Shuffle,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { GameThread, Group, WeeklyHandoff } from '../../types/database';
@@ -21,7 +25,17 @@ interface RoundsTabProps {
 
 interface DraftEdit {
   theme: string;
+  is_theme_hidden: boolean;
   passed_to_group_id: string;
+}
+
+const MAX_COVER_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return fallback;
 }
 
 export function RoundsTab({ semesterId }: RoundsTabProps) {
@@ -38,11 +52,13 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
   // Edições inline por handoff.id
   const [edits, setEdits] = useState<Record<string, DraftEdit>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [uploadingCoverThreadId, setUploadingCoverThreadId] = useState<string | null>(null);
 
   // Form manual para nova thread
   const [newThreadTitle, setNewThreadTitle] = useState('');
   const [newThreadGroupId, setNewThreadGroupId] = useState('');
   const [newThreadTheme, setNewThreadTheme] = useState('');
+  const [newThreadHidden, setNewThreadHidden] = useState(false);
 
   const groupMap = useMemo(
     () => new Map(groups.map((g) => [g.id, g])),
@@ -110,17 +126,17 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
       const typedHandoffs = (hData ?? []) as WeeklyHandoff[];
       setHandoffs(typedHandoffs);
 
-      // Sincroniza rascunhos de edição
       const nextEdits: Record<string, DraftEdit> = {};
       for (const h of typedHandoffs) {
         nextEdits[h.id] = {
-          theme: h.theme,
+          theme: h.theme ?? '',
+          is_theme_hidden: Boolean(h.is_theme_hidden),
           passed_to_group_id: h.passed_to_group_id ?? '',
         };
       }
       setEdits(nextEdits);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar rodadas.');
+      setError(getErrorMessage(err, 'Erro ao carregar rodadas.'));
     } finally {
       setLoading(false);
     }
@@ -130,14 +146,12 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
     void loadData();
   }, [loadData]);
 
-  // Garante que selectedWeek sempre aponte para uma semana existente
   useEffect(() => {
     if (!weeks.includes(selectedWeek)) {
       setSelectedWeek(weeks[weeks.length - 1]);
     }
   }, [weeks, selectedWeek]);
 
-  // Cria 1 projeto inicial por grupo na Semana 1 com rotação circular
   async function handleBootstrapWeekOne() {
     if (groups.length < 2) {
       setError('Crie pelo menos 2 grupos na aba "Grupos & Integrantes" antes de iniciar.');
@@ -164,6 +178,7 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
         week_number: 1,
         group_id: groups[idx].id,
         theme: 'Definir tema da semana 1',
+        is_theme_hidden: false,
         passed_to_group_id: groups[(idx + 1) % groups.length].id,
       }));
 
@@ -176,13 +191,12 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
       setSelectedWeek(1);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao inicializar Semana 1.');
+      setError(getErrorMessage(err, 'Erro ao inicializar Semana 1.'));
     } finally {
       setBusyAction(false);
     }
   }
 
-  // Gera a semana N+1 rotacionando cada projeto para quem o recebeu
   async function handleGenerateNextWeek() {
     if (groups.length < 2 || handoffs.length === 0) return;
 
@@ -194,12 +208,10 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
     setError(null);
     try {
       const newRows = prevWeekHandoffs.map((prev, idx) => {
-        // Grupo que assume nesta semana: o destino definido na semana anterior (ou rotação fallback)
         const currentGroupId =
           prev.passed_to_group_id ??
           groups[(groups.findIndex((g) => g.id === prev.group_id) + 1) % groups.length].id;
 
-        // Grupos que já mexeram nessa thread
         const visited = new Set(
           handoffs
             .filter((h) => h.thread_id === prev.thread_id)
@@ -207,7 +219,6 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
         );
         visited.add(currentGroupId);
 
-        // Próximo destino evitando grupos já visitados quando possível
         const candidate =
           groups.find((g) => !visited.has(g.id)) ??
           groups[(groups.findIndex((g) => g.id === currentGroupId) + 1 + idx) % groups.length];
@@ -217,6 +228,7 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
           week_number: nextWeek,
           group_id: currentGroupId,
           theme: `Definir tema da semana ${nextWeek}`,
+          is_theme_hidden: false,
           passed_to_group_id: candidate.id !== currentGroupId ? candidate.id : null,
         };
       });
@@ -230,7 +242,7 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
       setSelectedWeek(nextWeek);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao gerar próxima semana.');
+      setError(getErrorMessage(err, 'Erro ao gerar próxima semana.'));
     } finally {
       setBusyAction(false);
     }
@@ -261,6 +273,7 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
         week_number: selectedWeek,
         group_id: newThreadGroupId,
         theme: newThreadTheme.trim(),
+        is_theme_hidden: newThreadHidden,
         passed_to_group_id: otherGroup?.id ?? null,
       });
 
@@ -268,9 +281,10 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
 
       setNewThreadTitle('');
       setNewThreadTheme('');
+      setNewThreadHidden(false);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao criar projeto.');
+      setError(getErrorMessage(err, 'Erro ao criar projeto.'));
     } finally {
       setBusyAction(false);
     }
@@ -287,6 +301,7 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
         .from('weekly_handoffs')
         .update({
           theme: draft.theme.trim(),
+          is_theme_hidden: draft.is_theme_hidden,
           passed_to_group_id: draft.passed_to_group_id || null,
         })
         .eq('id', handoffId);
@@ -294,9 +309,69 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
       if (updErr) throw updErr;
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar alterações.');
+      setError(getErrorMessage(err, 'Erro ao salvar alterações.'));
     } finally {
       setSavingId(null);
+    }
+  }
+
+  async function handleUploadThreadCover(threadId: string, e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setError('Selecione um arquivo de imagem válido (PNG, JPG ou WebP).');
+      return;
+    }
+
+    if (file.size > MAX_COVER_BYTES) {
+      setError('A thumbnail deve ter no máximo 5 MB.');
+      return;
+    }
+
+    setUploadingCoverThreadId(threadId);
+    setError(null);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const path = `covers/${semesterId}/${threadId}/${Date.now()}-${safeName}`;
+
+      const { error: uploadErr } = await supabase.storage
+        .from('media')
+        .upload(path, file, { cacheControl: '3600', upsert: false });
+
+      if (uploadErr) throw uploadErr;
+
+      const { data: urlData } = supabase.storage.from('media').getPublicUrl(path);
+
+      const { error: rpcErr } = await supabase.rpc('update_thread_cover', {
+        p_thread_id: threadId,
+        p_cover_url: urlData.publicUrl,
+      });
+
+      if (rpcErr) throw rpcErr;
+      await loadData();
+    } catch (err) {
+      setError(getErrorMessage(err, 'Erro ao atualizar thumbnail do projeto.'));
+    } finally {
+      setUploadingCoverThreadId(null);
+    }
+  }
+
+  async function handleRemoveThreadCover(threadId: string) {
+    setUploadingCoverThreadId(threadId);
+    setError(null);
+    try {
+      const { error: rpcErr } = await supabase.rpc('update_thread_cover', {
+        p_thread_id: threadId,
+        p_cover_url: '',
+      });
+      if (rpcErr) throw rpcErr;
+      await loadData();
+    } catch (err) {
+      setError(getErrorMessage(err, 'Erro ao remover thumbnail.'));
+    } finally {
+      setUploadingCoverThreadId(null);
     }
   }
 
@@ -420,11 +495,13 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
             const group = groupMap.get(handoff.group_id);
             const thread = threadMap.get(handoff.thread_id);
             const draft = edits[handoff.id] ?? {
-              theme: handoff.theme,
+              theme: handoff.theme ?? '',
+              is_theme_hidden: Boolean(handoff.is_theme_hidden),
               passed_to_group_id: handoff.passed_to_group_id ?? '',
             };
             const isDirty =
-              draft.theme !== handoff.theme ||
+              draft.theme !== (handoff.theme ?? '') ||
+              draft.is_theme_hidden !== Boolean(handoff.is_theme_hidden) ||
               draft.passed_to_group_id !== (handoff.passed_to_group_id ?? '');
 
             return (
@@ -432,19 +509,73 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
                 key={handoff.id}
                 className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4"
               >
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className="h-3 w-3 rounded-full"
-                      style={{ backgroundColor: group?.accent_color ?? '#8b5cf6' }}
-                    />
-                    <span className="text-sm font-semibold text-zinc-100">
-                      {group?.name ?? 'Grupo removido'}
-                    </span>
-                    <span className="text-xs text-zinc-500">•</span>
-                    <span className="text-xs font-medium text-zinc-400">
-                      {thread?.initial_title ?? 'Projeto'}
-                    </span>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {/* Thumbnail do projeto */}
+                    {thread && (
+                      <div className="relative h-12 w-20 shrink-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
+                        {thread.cover_url ? (
+                          <>
+                            <img
+                              src={thread.cover_url}
+                              alt={`Capa de ${thread.initial_title}`}
+                              className="h-full w-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              disabled={uploadingCoverThreadId === thread.id}
+                              onClick={() => void handleRemoveThreadCover(thread.id)}
+                              className="absolute top-0.5 right-0.5 rounded bg-black/75 p-0.5 text-zinc-200 hover:bg-red-600"
+                              title="Remover thumbnail"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </>
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                            <ImagePlus className="h-4 w-4" />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="h-3 w-3 rounded-full"
+                          style={{ backgroundColor: group?.accent_color ?? '#8b5cf6' }}
+                        />
+                        <span className="text-sm font-semibold text-zinc-100">
+                          {group?.name ?? 'Grupo removido'}
+                        </span>
+                        <span className="text-xs text-zinc-500">•</span>
+                        <span className="text-xs font-medium text-zinc-300">
+                          {thread?.initial_title ?? 'Projeto'}
+                        </span>
+                      </div>
+
+                      {thread && (
+                        <label className="mt-1 inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-violet-400 hover:text-violet-300">
+                          {uploadingCoverThreadId === thread.id ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Enviando capa...
+                            </>
+                          ) : (
+                            <>
+                              <ImagePlus className="h-3 w-3" />
+                              {thread.cover_url ? 'Trocar thumbnail' : 'Adicionar thumbnail'}
+                            </>
+                          )}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={(e) => void handleUploadThreadCover(thread.id, e)}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -491,9 +622,9 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
                   </div>
                 </div>
 
-                {/* Edição de tema e próximo grupo */}
+                {/* Edição de tema, visibilidade e próximo grupo */}
                 <div className="grid gap-3 md:grid-cols-12">
-                  <div className="md:col-span-6">
+                  <div className="md:col-span-5">
                     <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                       Tema da Semana
                     </label>
@@ -510,10 +641,46 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
                     />
                   </div>
 
-                  <div className="md:col-span-4">
+                  <div className="md:col-span-2">
+                    <label className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                      Visibilidade
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEdits((prev) => ({
+                          ...prev,
+                          [handoff.id]: {
+                            ...draft,
+                            is_theme_hidden: !draft.is_theme_hidden,
+                          },
+                        }))
+                      }
+                      className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                        draft.is_theme_hidden
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Quando oculto, apenas o Admin e os integrantes deste grupo veem o tema"
+                    >
+                      {draft.is_theme_hidden ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" />
+                          Oculto
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          Público
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="md:col-span-3">
                     <label className="mb-1 flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                       <ArrowRight className="h-3 w-3" />
-                      Passar projeto para
+                      Passar para
                     </label>
                     <select
                       value={draft.passed_to_group_id}
@@ -525,7 +692,7 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
                       }
                       className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-violet-500"
                     >
-                      <option value="">— Ainda não definido —</option>
+                      <option value="">— Não definido —</option>
                       {groups
                         .filter((g) => g.id !== handoff.group_id)
                         .map((target) => (
@@ -576,19 +743,19 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
           <h3 className="text-sm font-semibold text-zinc-200">
             Adicionar projeto avulso na Semana {selectedWeek}
           </h3>
-          <div className="grid gap-3 md:grid-cols-4">
+          <div className="grid gap-3 md:grid-cols-12">
             <input
               type="text"
               value={newThreadTitle}
               onChange={(e) => setNewThreadTitle(e.target.value)}
               placeholder="Nome inicial do projeto"
               required
-              className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
+              className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500 md:col-span-3"
             />
             <select
               value={newThreadGroupId}
               onChange={(e) => setNewThreadGroupId(e.target.value)}
-              className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
+              className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500 md:col-span-2"
             >
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
@@ -602,15 +769,24 @@ export function RoundsTab({ semesterId }: RoundsTabProps) {
               onChange={(e) => setNewThreadTheme(e.target.value)}
               placeholder="Tema inicial"
               required
-              className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
+              className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500 md:col-span-3"
             />
+            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-300 md:col-span-2">
+              <input
+                type="checkbox"
+                checked={newThreadHidden}
+                onChange={(e) => setNewThreadHidden(e.target.checked)}
+                className="h-3.5 w-3.5 accent-amber-500"
+              />
+              Tema oculto
+            </label>
             <button
               type="submit"
               disabled={busyAction}
-              className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-violet-600 disabled:opacity-50"
+              className="flex items-center justify-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-100 transition hover:bg-violet-600 disabled:opacity-50 md:col-span-2"
             >
               <Plus className="h-3.5 w-3.5" />
-              Adicionar Projeto
+              Adicionar
             </button>
           </div>
         </form>
